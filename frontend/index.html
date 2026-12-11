@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PrecedentAI — Real-Time Matter & Judgment Assistant</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+  <style>
+    .prose table { width: 100%; border-collapse: collapse; margin: 0.75rem 0; font-size: 0.85rem; }
+    .prose th, .prose td { border: 1px solid #cbd5e1; padding: 0.5rem; text-align: left; }
+    .prose th { background-color: #f1f5f9; font-weight: 600; }
+    .prose ul { list-style-type: disc; padding-left: 1.25rem; margin: 0.5rem 0; }
+    .prose p { margin: 0.45rem 0; }
+  </style>
+</head>
+<body class="bg-slate-100 h-screen flex flex-col text-slate-800">
+  <header class="bg-slate-900 text-white px-6 py-4 shadow flex flex-wrap gap-3 items-center justify-between">
+    <div>
+      <h1 class="text-lg font-bold tracking-tight">PrecedentAI — Real-Time Legal Matter Assistant</h1>
+      <p class="text-xs text-slate-300">Maps real-time disputes to historical government judgments (SQLite + Gemini)</p>
+    </div>
+    <div class="flex items-center gap-2">
+      <label class="text-xs bg-slate-800 hover:bg-slate-700 border border-slate-600 px-3 py-1.5 rounded cursor-pointer transition">
+        Upload Judgment CSV
+        <input type="file" id="csv-upload" accept=".csv" class="hidden" onchange="handleCsvUpload(event)" />
+      </label>
+      <button
+        onclick="resetSession()"
+        class="text-xs bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold px-3 py-1.5 rounded transition"
+      >
+        New Matter
+      </button>
+    </div>
+  </header>
+
+  <main id="chat-box" class="flex-1 overflow-y-auto p-4 md:p-6 space-y-4 max-w-4xl w-full mx-auto">
+    <div class="flex items-start gap-3">
+      <div class="w-8 h-8 rounded-full bg-slate-900 text-amber-400 flex items-center justify-center font-bold text-xs shrink-0">
+        AI
+      </div>
+      <div class="bg-white p-4 rounded-2xl rounded-tl-none shadow-sm border border-slate-200 max-w-2xl text-sm">
+        <p class="font-medium text-slate-900">Describe your real-time legal matter or situation.</p>
+        <p class="text-slate-600 mt-1">I will extract the legal issues, search the historical judgments in SQLite, and explain how past rulings apply to your facts.</p>
+        <div class="mt-3 flex flex-wrap gap-2">
+          <button
+            onclick="fillMatter('The local police station is refusing to register my FIR even though my complaint clearly describes a cognizable offense. What precedent applies?')"
+            class="text-xs bg-slate-100 hover:bg-amber-50 border border-slate-300 px-2.5 py-1 rounded-full transition text-left"
+          >
+            Police refusing to file FIR
+          </button>
+          <button
+            onclick="fillMatter('Police are threatening to arrest me immediately in a case where maximum punishment is under 7 years without giving any notice. What safeguards exist?')"
+            class="text-xs bg-slate-100 hover:bg-amber-50 border border-slate-300 px-2.5 py-1 rounded-full transition text-left"
+          >
+            Arrest threat (&lt;7 yrs offense)
+          </button>
+          <button
+            onclick="fillMatter('Municipal authorities came to demolish our livelihood stalls without any prior notice or hearing. What legal protection applies?')"
+            class="text-xs bg-slate-100 hover:bg-amber-50 border border-slate-300 px-2.5 py-1 rounded-full transition text-left"
+          >
+            Eviction without notice
+          </button>
+          <button
+            onclick="fillMatter('An employer is ignoring workplace sexual harassment complaints because there is no internal committee. Which judgment governs this?')"
+            class="text-xs bg-slate-100 hover:bg-amber-50 border border-slate-300 px-2.5 py-1 rounded-full transition text-left"
+          >
+            Workplace harassment
+          </button>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <footer class="bg-white border-t border-slate-200 p-4">
+    <form id="chat-form" class="max-w-4xl mx-auto flex gap-3">
+      <textarea
+        id="matter-input"
+        rows="2"
+        placeholder="Describe the real-time facts/matter (e.g., 'Authorities impounded my passport without giving reasons or a hearing...')"
+        class="flex-1 border border-slate-300 rounded-xl px-4 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-slate-800 resize-none"
+        required
+      ></textarea>
+      <button
+        type="submit"
+        id="send-btn"
+        class="bg-slate-900 hover:bg-slate-800 text-white font-medium px-6 py-3 rounded-xl text-sm transition disabled:opacity-50 self-end"
+      >
+        Analyze Matter
+      </button>
+    </form>
+  </footer>
+
+  <script>
+    const API_BASE = "http://127.0.0.1:8000";
+    let sessionId = "matter_" + Math.random().toString(36).substring(2, 10);
+
+    const chatBox = document.getElementById("chat-box");
+    const chatForm = document.getElementById("chat-form");
+    const matterInput = document.getElementById("matter-input");
+    const sendBtn = document.getElementById("send-btn");
+
+    function escapeHtml(text) {
+      return String(text)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;");
+    }
+
+    function appendMessage(role, content, details = null) {
+      const wrapper = document.createElement("div");
+      if (role === "user") {
+        wrapper.className = "flex justify-end";
+        wrapper.innerHTML = `
+          <div class="bg-slate-900 text-white p-3.5 rounded-2xl rounded-tr-none shadow-sm max-w-xl text-sm whitespace-pre-wrap">${escapeHtml(content)}</div>
+        `;
+      } else {
+        wrapper.className = "flex items-start gap-3";
+        let metaHtml = "";
+        if (details) {
+          const issues = (details.identified_issues || []).map(escapeHtml).join(" | ");
+          const cases = (details.matched_cases || []).slice(0, 3).map(escapeHtml).join("; ");
+          metaHtml = `
+            <div class="mt-3 pt-2.5 border-t border-slate-200 text-[11px] text-slate-500 space-y-1">
+              ${issues ? `<div><strong class="text-slate-700">Detected Issues:</strong> ${issues}</div>` : ""}
+              ${cases ? `<div><strong class="text-slate-700">Top SQLite Matches:</strong> ${cases}</div>` : ""}
+            </div>
+          `;
+        }
+
+        wrapper.innerHTML = `
+          <div class="w-8 h-8 rounded-full bg-slate-900 text-amber-400 flex items-center justify-center font-bold text-xs shrink-0">
+            AI
+          </div>
+          <div class="bg-white p-4 rounded-2xl rounded-tl-none shadow-sm border border-slate-200 max-w-2xl text-sm prose">
+            ${marked.parse(content)}
+            ${metaHtml}
+          </div>
+        `;
+      }
+      chatBox.appendChild(wrapper);
+      chatBox.scrollTop = chatBox.scrollHeight;
+    }
+
+    function fillMatter(text) {
+      matterInput.value = text;
+      chatForm.dispatchEvent(new Event("submit"));
+    }
+
+    function resetSession() {
+      sessionId = "matter_" + Math.random().toString(36).substring(2, 10);
+      chatBox.innerHTML = "";
+      appendMessage("ai", "New matter session started. Describe your real-time legal situation to find matching historical judgments.");
+    }
+
+    async function handleCsvUpload(event) {
+      const file = event.target.files[0];
+      if (!file) return;
+
+      const formData = new FormData();
+      formData.append("file", file);
+      appendMessage("user", `Uploading dataset: ${file.name}`);
+
+      try {
+        const res = await fetch(`${API_BASE}/api/upload-csv`, {
+          method: "POST",
+          body: formData,
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          appendMessage("ai", `**Upload Error:** ${data.detail || "Failed to import CSV."}`);
+        } else {
+          appendMessage("ai", `Imported **${data.rows_imported}** historical judgment records from \`${escapeHtml(file.name)}\` into SQLite.`);
+        }
+      } catch {
+        appendMessage("ai", "**Connection Error:** Start FastAPI on `http://127.0.0.1:8000` first.");
+      } finally {
+        event.target.value = "";
+      }
+    }
+
+    matterInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        chatForm.dispatchEvent(new Event("submit"));
+      }
+    });
+
+    chatForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const message = matterInput.value.trim();
+      if (!message) return;
+
+      appendMessage("user", message);
+      matterInput.value = "";
+      sendBtn.disabled = true;
+
+      const loader = document.createElement("div");
+      loader.className = "text-xs text-slate-400 italic pl-11";
+      loader.innerText = "Extracting legal issues & matching historical precedents in SQLite...";
+      chatBox.appendChild(loader);
+      chatBox.scrollTop = chatBox.scrollHeight;
+
+      try {
+        const res = await fetch(`${API_BASE}/api/chat`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ session_id: sessionId, message }),
+        });
+        const data = await res.json();
+        loader.remove();
+
+        if (!res.ok) {
+          appendMessage("ai", `**Error:** ${data.detail || "Server error."}`);
+        } else {
+          appendMessage("ai", data.reply, data);
+        }
+      } catch {
+        loader.remove();
+        appendMessage("ai", "**Connection Error:** Ensure `uvicorn main:app --reload` is running on `http://127.0.0.1:8000`.");
+      } finally {
+        sendBtn.disabled = false;
+        matterInput.focus();
+      }
+    });
+  </script>
+</body>
+</html>
